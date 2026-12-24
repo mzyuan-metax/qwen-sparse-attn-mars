@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright contributors to the vLLM project
-"""Triton kernels for QSA sparse paged attention — Mars X201 / HTHPCC port.
+"""Triton kernels for QSA sparse paged attention — Mars HTHPCC port.
 
 Ported from the vLLM-mars Qwen4Exp reference kernel
 (``vllm_mars/models/qwen4_exp/mars/ops/qsa.py``). The port preserves the

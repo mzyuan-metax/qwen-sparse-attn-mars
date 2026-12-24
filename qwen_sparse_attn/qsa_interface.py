@@ -1,7 +1,7 @@
 # Adapted from deepseek-ai/FlashMLA(https://github.com/deepseek-ai/FlashMLA)
-# Source port for the Mars X201 / HTHPCC stack: the dispatch target is the
-# Triton reference dataflow (qsa_kernels.qsa_fwd_paged) instead of the
-# vendor's native qsa_fwd_paged extension. API contract unchanged.
+# Source port for the Mars HTHPCC stack: the dispatch target is the Triton
+# reference dataflow (qsa_kernels.qsa_fwd_paged) instead of the vendor's
+# native qsa_fwd_paged extension. API contract unchanged.
 from typing import Optional
 import torch
 
