@@ -1,15 +1,24 @@
 """Run the VENDOR qwen_sparse_attn wheel over dumped cases (oracle).
 
-Runs inside the isolated vendor venv (~/venv-qsa-vendor) where the vendor
-prebuilt wheel is installed read-only. Loads the case dump produced by
-tests/test_qsa_mars.py --dump-cases, calls the vendor API, and saves the
-outputs for tests/compare_vendor.py.
+Conditions: real Mars GPU machine; runs inside the isolated vendor venv where
+the vendor prebuilt wheel is installed read-only (its native extension module
+is qwen_sparse_attn_cuda). This script itself carries no package-specific
+logic beyond the public API call.
+
+Runs inside the isolated vendor venv. Loads the case dump produced by
+mars/tests/test_qsa_mars.py --dump-cases, calls the vendor API, and saves the
+outputs for mars/tests/compare_vendor.py.
 
 Usage (vendor venv):
-    python tests/run_vendor_oracle.py CASES_PT OUT_PT
+    CUDA_VISIBLE_DEVICES=1 python mars/tests/run_vendor_oracle.py CASES_PT OUT_PT
 """
 
+import os
 import sys
+
+# Must precede `import torch`: the Mars torch build reads HPCC_PATH at import
+# time to gate the device backend (USE_HPCC).
+os.environ.setdefault("HPCC_PATH", "/opt/hpcc")
 
 import torch
 

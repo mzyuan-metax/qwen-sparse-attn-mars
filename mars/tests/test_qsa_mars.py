@@ -1,5 +1,14 @@
 """Real-card functional test for the qwen_sparse_attn Mars source port.
 
+Conditions (all required):
+  - Real Mars GPU machine with the Mars toolchain at /opt/hpcc (HPCC_PATH is
+    auto-exported below before torch is imported; the Mars torch build gates
+    its device backend on that variable).
+  - A Python venv with the Mars torch + hcTriton builds installed, and this
+    package importable (installed wheel or the tree root on sys.path).
+  - Run with CUDA_VISIBLE_DEVICES set to the GPU under test (e.g. 1); the
+    test allocates a few hundred MB of BF16 cache at most.
+
 Semantics reference: a vectorized pure-PyTorch gather-based sparse paged
 attention computed in FP32 (the exact contract of the packed selection
 buffer + block table). Each case runs the Triton kernel through the public
@@ -9,16 +18,21 @@ Cases beyond the vendor wheel's instantiated coverage (head_dim=256 only)
 are marked and still validated against the PyTorch reference.
 
 Usage (real card, see AGENTS.md for the environment):
-    CUDA_VISIBLE_DEVICES=0 python tests/test_qsa_mars.py [--dump-cases DIR]
+    CUDA_VISIBLE_DEVICES=1 python mars/tests/test_qsa_mars.py [--dump-cases DIR]
 """
 
 import argparse
 import os
 import sys
 
+# Must precede `import torch`: the Mars torch build reads HPCC_PATH at import
+# time to gate the device backend (USE_HPCC). Auto-export the real-machine
+# SDK location when the caller did not set it.
+os.environ.setdefault("HPCC_PATH", "/opt/hpcc")
+
 import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from qwen_sparse_attn import qsa_sparse_paged_attention  # noqa: E402
 

@@ -1,24 +1,36 @@
 """Compare our Mars source port against the vendor wheel oracle and the FP32
 PyTorch reference.
 
-Runs inside OUR venv (~/venv-qsa). Loads the case dump (inputs + FP32
-reference), the vendor outputs (tests/run_vendor_oracle.py), re-runs our port
-on the same inputs, and prints the three-way comparison table.
+Conditions: real Mars GPU machine; runs inside OUR venv (the one with this
+source port installed); needs the case dump (test_qsa_mars.py --dump-cases)
+and the vendor outputs (run_vendor_oracle.py) produced on the same machine.
 
-Usage (our venv, from the tree root):
-    python tests/compare_vendor.py CASES_PT VENDOR_OUT_PT [--tol 3e-2]
+Runs inside OUR venv. Loads the case dump (inputs + FP32 reference), the
+vendor outputs (mars/tests/run_vendor_oracle.py), re-runs our port on the
+same inputs, and prints the three-way comparison table.
+
+Usage (our venv):
+    CUDA_VISIBLE_DEVICES=1 python mars/tests/compare_vendor.py \
+        CASES_PT VENDOR_OUT_PT [--tol 3e-2]
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
+# Must precede `import torch`: the Mars torch build reads HPCC_PATH at import
+# time to gate the device backend (USE_HPCC).
+os.environ.setdefault("HPCC_PATH", "/opt/hpcc")
+
 import torch
 
-TREE_ROOT = Path(__file__).resolve().parent.parent
+TESTS_DIR = Path(__file__).resolve().parent
+TREE_ROOT = TESTS_DIR.parent.parent
 sys.path.insert(0, str(TREE_ROOT))
+sys.path.insert(0, str(TESTS_DIR))
 
-from tests.test_qsa_mars import torch_reference  # noqa: E402,F401
+from test_qsa_mars import torch_reference  # noqa: E402,F401
 from qwen_sparse_attn import qsa_sparse_paged_attention  # noqa: E402
 
 
