@@ -1,0 +1,12 @@
+# qwen-sparse-attn-mars runtime dependencies (single source of truth).
+#
+# Pure-Python + hcTriton package: no compiler / native build needed.
+# Runtime stack = Mars platform builds (NOT on public PyPI); install from the
+# platform wheelhouse via mars/scripts/install_deps.sh (offline-aware).
+#
+# Verified combination (real-card functional test, see AGENTS.md §6):
+#   Python 3.12 + torch 2.13.1+torch2.13.1.hpcc3.10.2.6
+#              + triton 3.6.0+mars3.10.2.6 (hcTriton) + HTHPCC SDK 3.10.2.6
+
+torch==2.13.1+torch2.13.1.hpcc3.10.2.6
+triton==3.6.0+mars3.10.2.6
