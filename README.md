@@ -1,86 +1,133 @@
 # qwen-sparse-attn-mars
 
-## 1. 概述
+[中文版](README_CN.md)
 
-qwen_sparse_attn（QSA）是稀疏分页 GQA 注意力组件：paged BF16 K/V cache + packed topk 选择缓冲 + block_table 逻辑页→物理块映射，为 Qwen4 系模型的核心稀疏注意力组件。本仓库是其 Mars HTHPCC（hpcc）源码移植版：保持 API 契约与算法数据流，完成到 hcTriton 工具链的适配（纯 Python + Triton，无 native extension），并已在真实 Mars GPU 上完成编译与功能验证。
+## 1. Overview
 
-> 本包无公开上游仓库：移植 Triton kernel 源自 vLLM 项目（[vllm-project/vllm](https://github.com/vllm-project/vllm)，Apache-2.0），API 契约文件沿承 "Adapted from deepseek-ai/FlashMLA" 声明（[deepseek-ai/FlashMLA](https://github.com/deepseek-ai/FlashMLA)，MIT）。
+qwen_sparse_attn (QSA) is a sparse paged GQA attention component for Qwen4-family
+models: paged BF16 K/V cache, packed top-k selection buffer, and block_table
+logical-page → physical-block mapping. This repository is its source port to the
+Mars HTHPCC (hpcc) stack.
 
-### 版本
+1. **What it is**: the sparse paged GQA attention forward kernel used by Qwen4-family
+   models (production shape head_dim=256, h_q=16, h_kv=2, BF16 — verified).
+2. **This port**: keeps the API contract and algorithm dataflow, implemented as pure
+   Python + Triton (hcTriton) — no native extension, no cu-bridge build; the wheel is
+   `py3-none-any`.
+3. **Validation**: built and functionally validated on a real Mars GPU against an FP32
+   semantic reference and the vendor wheel oracle (details in [AGENTS.md](AGENTS.md)).
 
-| 分支 | 版本 | 特性要点 |
+> This package has no public upstream repository: the ported Triton kernel comes from
+> the vLLM project ([vllm-project/vllm](https://github.com/vllm-project/vllm),
+> Apache-2.0, Qwen4Exp reference kernel); the API contract file inherits the
+> "Adapted from deepseek-ai/FlashMLA" statement
+> ([deepseek-ai/FlashMLA](https://github.com/deepseek-ai/FlashMLA), MIT).
+
+### Version
+
+| Branch | Version | Highlights |
 |---|---|---|
-| `main` | 1.0.1 | 当前基线：QSA 稀疏分页 GQA 注意力（生产形态 + 边界用例），真卡验证通过 |
+| `main` | 1.0.1 | Current baseline: QSA sparse paged GQA attention (production shape + edge cases), real-card validation passed |
 
-## 2. 特性
+> The package has no public upstream, so the version column is the package's own
+> version line (aligned with the vendor wheel contract); version lines and release
+> identifiers are carried by [AGENTS.md](AGENTS.md) and tags.
 
-**支持**：
-- `qsa_sparse_paged_attention`：稀疏分页 GQA 注意力（paged BF16 K/V cache + packed topk 选择缓冲 + block_table 逻辑页→物理块映射）
-- API 契约与参照实现一致（同参数面与断言集；BF16、packed 选择缓冲末列计数语义）
-- 任意 GQA 分组（h_q % h_kv == 0）；head_dim 为 ≥16 的任意 2 的幂
-- 无效选择项（-1/越界）正确掩码（按契约；参照实现不掩码、存在越界访问风险，取证见 AGENTS.md）
-- 跨进程逐位确定；`use_prefill_config` 翻转输出逐位不变；`out=` 原地写入
-- 纯 Python + Triton（hcTriton）：wheel 为 `py3-none-any`，构建无需 GPU/编译器
+## 2. Features
 
-**不支持 / 已知限制**：
-- 仅前向（无 backward，与契约一致）
-- 仅 BF16 缓存/查询；FP8-e4m3 路径未移植（契约亦不支持）
-- 输出门控为本树内核级扩展（内部 API `qsa_fwd_paged` 的 `output_gate`，已对 FP32 参考验证）；公共契约不含门控参数（参照契约无 gate），默认路径即契约语义
-- `compress_ratio` / `selection_count_hint` 为 no-op（语义中性的调度提示，为 API 对齐而接受）
-- 性能未做基准对比（功能移植、正确性优先；参照 C++ 实现可能更快）
-- Triton JIT 首编译有秒级开销（生产集成如需可接 warmup）
-- 参照 oracle 对比仅覆盖参照可运行形态（h_kv=1 且 head_dim=256）；其余形态仅对 FP32 参考验证
+**Supported**:
 
-## 3. 功能
+1. `qsa_sparse_paged_attention` — sparse paged GQA attention forward (paged BF16 K/V
+   cache + packed top-k selection buffer with last-column count semantics +
+   block_table logical→physical page mapping).
+2. API contract aligned with the vendor wheel reference (same parameter surface and
+   assertion set; BF16; packed selection buffer semantics).
+3. Any GQA group size (h_q % h_kv == 0); head_dim any power of two ≥ 16.
+4. Correct masking of invalid selections (-1 / out-of-range) per contract (the vendor
+   wheel does not mask and carries an out-of-bounds access risk; forensics in
+   [AGENTS.md](AGENTS.md)).
+5. Bitwise deterministic across processes; output bitwise invariant to
+   `use_prefill_config` flips; in-place `out=` write.
+6. Pure Python + Triton (hcTriton): `py3-none-any` wheel; the build needs no GPU and
+   no compiler.
 
-核心功能：
-- 稀疏分页 GQA 注意力前向：split-K 稀疏 GQA Triton kernel + merge kernel（paged BF16 K/V cache、packed 选择缓冲、block_table 页映射、无效项掩码）
-- 可选输出缓冲（`out=` 原地写入）；GQA 任意分组（h_q % h_kv == 0）；head_dim ≥16 的 2 的幂
-- 使用场景：Qwen4 系模型推理/训练中的 QSA 稀疏注意力组件（Qwen4 生产形态 head_dim=256、h_q=16、h_kv=2、bf16 已验证）
+**Not supported / known limits**:
 
-测试覆盖情况（本项目涉及类别；支持/不支持清单见 `mars/reports/`，逐项数据与方法见 [AGENTS.md](AGENTS.md)）：
+1. Forward only (no backward; matches the contract).
+2. BF16 cache/query only; the FP8-e4m3 path is not ported (the contract does not
+   support it either).
+3. Output gating is a kernel-level extension of this tree (the `output_gate` of the
+   internal API `qsa_kernels.qsa_fwd_paged`, validated against the FP32 reference);
+   the public contract has no gate parameter — the default path is the contract
+   semantics.
+4. `compress_ratio` / `selection_count_hint` are accepted for API alignment but are
+   no-ops (semantically neutral scheduling hints).
+5. No vendor cross-benchmark comparison (functional port, correctness first; the
+   vendor C++ implementation may be faster); a self-measured baseline is recorded in
+   `mars/PERF.md`.
+6. Triton JIT first compilation has a seconds-level overhead (warmup can be wired in
+   for production integration).
+7. Vendor oracle comparison only covers vendor-runnable shapes (h_kv=1 and
+   head_dim=256); other shapes are validated against the FP32 reference only.
 
-| 类别 | 覆盖率结论 |
-|---|---|
-| 算子 | 2/2 = 100%（split-K 主 kernel + merge kernel；公共算子 1/1）；矩阵规模：11 形状（head_dim 64/128/256 × GQA 分组 1–16 × decode/prefill × 边界行）× 每例 3 项检查（数值对拍/prefill-flag 不变量/out-buffer）全过，另过门控扩展与跨进程逐位确定性；契约级缺项（backward/FP8-e4m3）见清单 |
-| 函数 API | 7/10 = 70%（公共函数 1/1、参数面 10/10、契约断言集 11/11 均 100%）；不支持项：backward、FP8-e4m3、公共门控参数（均为契约级缺项，原因见清单） |
+## 3. Functionality
 
-本项目无 CLI / 服务 / Web 界面，对应覆盖类别不适用。清单文件：[ops-coverage.md](mars/reports/ops-coverage.md)、[api-coverage.md](mars/reports/api-coverage.md)。
+Core capabilities:
 
-## 4. 提示词
+1. Sparse paged GQA attention forward: split-K sparse GQA Triton kernel + merge
+   kernel (paged BF16 K/V cache, packed selection buffer, block_table page mapping,
+   invalid-item masking).
+2. Optional output buffer (`out=` in-place write); any GQA group (h_q % h_kv == 0);
+   head_dim a power of two ≥ 16.
+3. Use case: the QSA sparse attention component of Qwen4-family models (production
+   shape head_dim=256, h_q=16, h_kv=2, BF16 — verified).
 
-```bash
-# 环境检测 → 获取源码 → 构建 → 安装 → 一键功能测试（真机 Mars GPU）
-ht-smi | tail -14
-git clone https://github.com/mzyuan-metax/qwen-sparse-attn-mars.git && cd qwen-sparse-attn-mars
-python3 setup.py bdist_wheel -d dist
-bash mars/scripts/install_deps.sh <venv-python>
-<venv-python>/bin/pip install --no-index --no-deps dist/qwen_sparse_attn-*.whl
-CUDA_VISIBLE_DEVICES=1 bash mars/tests/run_all.sh
+Test coverage (only categories this project involves; support/not-supported lists in
+`mars/reports/`, per-item data and methods in [AGENTS.md](AGENTS.md)):
+
+| Category | Coverage conclusion | List |
+|---|---|---|
+| Operators | 2/2 = 100% (split-K main kernel + merge kernel; public operator 1/1); 11-shape matrix (head_dim 64/128/256 × GQA group 1–16 × decode/prefill × edge rows) × 3 checks each (numeric diff / prefill-flag invariant / out-buffer) all passed; plus gating extension and cross-process bitwise determinism | [ops-coverage.md](mars/reports/ops-coverage.md) |
+| Function API | 7/10 = 70% (public functions 1/1, parameter surface 10/10, contract assertion set 11/11 — all 100%); not supported: backward, FP8-e4m3, public gate parameter (all contract-level gaps, reasons in the list) | [api-coverage.md](mars/reports/api-coverage.md) |
+
+## 4. Prompt
+
+Copy the following prompt to an AI agent (full version and constraints:
+[mars/PROMPT.md](mars/PROMPT.md)):
+
+```text
+Install and validate qwen-sparse-attn on a Mars HTHPCC real-card machine; execute in
+order, report the result of each step, and stop on failure:
+1. Check the runtime environment (GPU driver / SDK presence; idle-GPU check);
+2. Get the source: git clone https://github.com/mzyuan-metax/qwen-sparse-attn-mars.git;
+3. Build: python3 setup.py bdist_wheel -d dist;
+4. Install: bash mars/scripts/install_deps.sh <venv-python>, then
+   <venv-python>/bin/pip install --no-index --no-deps dist/qwen_sparse_attn-*.whl;
+5. Run and validate: CUDA_VISIBLE_DEVICES=<gpu> bash mars/tests/run_all.sh
 ```
 
-完整版与约束见 [mars/PROMPT.md](mars/PROMPT.md)。
-
-## 5. 编译
-
-前置条件：纯 Python + Triton 包，构建无需 GPU/编译器（任何有 setuptools 的机器可构建）；运行需 hpcc 平台 torch 与 triton（hcTriton）。
+## 5. Build
 
 ```bash
 python3 setup.py bdist_wheel -d dist
 pip install --no-index --no-deps dist/qwen_sparse_attn-*.whl
 ```
 
-完整构建环境、依赖与实机注意事项见 [AGENTS.md](AGENTS.md)。
+> The build is pure Python (no GPU / compiler needed); the runtime needs the Mars
+> platform torch and triton (hcTriton). Full build environment, dependencies and
+> real-machine notes: [AGENTS.md](AGENTS.md); dependencies: section 8.
 
-## 6. 验证
+## 6. Validation
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 bash mars/tests/run_all.sh
 ```
 
-测试条件：Mars GPU 真卡；稀疏分页 GQA 注意力与 FP32 语义参考在 bf16 容差内一致（覆盖生产形态与边界用例：空行/单元素/满 topk/-1/越界项；另过 prefill-flag 不变量、out-buffer、契约断言集与跨进程逐位确定性）；厂商 wheel oracle 三方对照（参照可运行形态）。逐项测试数据见 [AGENTS.md](AGENTS.md)。
+> One-shot suite: contract assertions → kernel functional (FP32 reference diff) →
+> cross-process bitwise determinism → vendor wheel oracle → three-way comparison.
+> Test conditions and per-item data: [AGENTS.md](AGENTS.md).
 
-## 7. 运行（Demo）
+## 7. Run (Demo)
 
 ```python
 from qwen_sparse_attn import qsa_sparse_paged_attention
@@ -88,27 +135,38 @@ out = qsa_sparse_paged_attention(q, k_cache, v_cache, logical_indices,
                                  block_table, token_to_req, use_prefill_config)
 ```
 
-- Demo 案例：`mars/tests/test_qsa_mars.py`（用例生成 + FP32 参考 + 不变量）
-- 模型：Qwen4 系模型的稀疏注意力组件（Qwen4 生产形态 head_dim=256、h_q=16、h_kv=2、bf16 已验证）
-- 算子性能：未做基准对比（正确性优先）；调优约束与取证记录见 [AGENTS.md](AGENTS.md)
+1. Demo case: `mars/tests/test_qsa_mars.py` (case generation + FP32 reference +
+   invariants).
+2. Model: the sparse attention component of Qwen4-family models (production shape
+   head_dim=256, h_q=16, h_kv=2, BF16 — verified).
+3. Performance baseline: `mars/PERF.md` (self-measured latency median 0.097 ms at
+   s_q=1, Lsel=256, BF16).
 
 ## 8. Requirements
 
-- **硬件**：Mars GPU
-- **软件门槛**：HTHPCC SDK ≥ 3.10.2.6；Python 3.12
-- **关键依赖**（Mars 平台构建，非公共 PyPI；精确版本见 [mars/requirements.txt](mars/requirements.txt)）：
+1. **Hardware**: Mars GPU.
+2. **Software**: HTHPCC SDK ≥ 3.10.2.6 (minimum requirement; exact build versions in
+   [AGENTS.md](AGENTS.md)); Python 3.12.
+3. **Key dependencies** (Mars platform builds, not on public PyPI; exact versions in
+   [mars/requirements.txt](mars/requirements.txt)):
 
-| 依赖 | 版本 | 说明 |
+| Dependency | Version | Notes |
 |---|---|---|
-| torch | 2.13（Mars 构建，hcPyTorch） | 运行时框架 |
-| triton | 3.6（hcTriton） | kernel 编译运行 |
+| torch | 2.13 (Mars build, hcPyTorch) | runtime framework |
+| triton | 3.6 (hcTriton) | kernel compilation and execution |
 
-依赖安装脚本（离线感知）：[mars/scripts/install_deps.sh](mars/scripts/install_deps.sh)。
+4. Dependency install script (offline-aware):
+   [mars/scripts/install_deps.sh](mars/scripts/install_deps.sh).
 
-## 9. Release 情况
+## 9. Release
 
-各版本以 tag 发布，预编译 wheel 见附件；见 [Releases](../../releases) 页。
-许可与引用：移植 kernel 源自 vLLM 项目（Apache-2.0，SPDX 头与版权保留）；API 契约文件沿承 "Adapted from deepseek-ai/FlashMLA" 声明（FlashMLA 为 MIT）。本树不引入任何私有源码。
+1. Released as tag `v1.0.1` with a GitHub Release carrying the prebuilt pure-Python
+   wheel attachment (`py3-none-any`; the wheel file name carries the release
+   identifier); see the [Releases](../../releases) page.
+2. License and attribution: the ported kernel comes from the vLLM project
+   (Apache-2.0; SPDX headers and copyright retained); the API contract file inherits
+   the "Adapted from deepseek-ai/FlashMLA" statement (FlashMLA is MIT). This tree
+   introduces no private source code.
 
 ## Disclaimer / 免责声明
 
